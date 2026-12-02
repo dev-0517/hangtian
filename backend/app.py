@@ -1,0 +1,272 @@
+"""航天模拟数据中心：FastAPI + WebSocket 实时推送。"""
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+
+from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from sim import (
+    RocketSim, SatelliteSim, MissionSim, GalaxySim,
+    ROCKETS, LAUNCHES, SATELLITES,
+)
+
+app = FastAPI(title="Aerospace Sim API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+rocket = RocketSim()
+satellite = SatelliteSim()
+galaxy = GalaxySim()
+
+
+def _abort() -> None:
+    rocket.running = False
+    if rocket.phase not in ("READY", "LANDED"):
+        rocket.phase = "DESCENT"
+
+
+mission = MissionSim(
+    on_launch=rocket.launch,
+    on_abort=_abort,
+    on_reset=lambda: (rocket.reset(), satellite.reset()),
+)
+connections: set[WebSocket] = set()
+
+
+def snapshot() -> dict:
+    r = rocket.get_state()
+    s = satellite.get_state()
+    mission.sync(r, s)
+    return {"rocket": r, "satellite": s, "mission": mission.get_state(), "galaxy": galaxy.get_state()}
+
+
+@app.get("/api/state")
+def get_state() -> dict:
+    return snapshot()
+
+
+@app.get("/api/facts")
+def get_facts() -> dict:
+    return {"rockets": ROCKETS, "launches": LAUNCHES, "satellites": SATELLITES}
+
+
+# 账号：全部存 MySQL 的 hangtian.users；不预置任何账号，用户自行注册或游客直接登录
+DB_CFG = {
+    "host": os.getenv("HT_DB_HOST", "127.0.0.1"),
+    "port": int(os.getenv("HT_DB_PORT", "3306")),
+    "user": os.getenv("HT_DB_USER", "root"),
+    "password": os.getenv("HT_DB_PASSWORD", "root"),
+    "database": "hangtian",
+    "charset": "utf8mb4",
+}
+
+
+def _connect():
+    import pymysql
+    return pymysql.connect(**DB_CFG)
+
+
+def _init_users_table() -> bool:
+    """确保库表存在；返回是否成功。"""
+    import pymysql
+    cfg = {k: v for k, v in DB_CFG.items() if k != "database"}
+    try:
+        conn = pymysql.connect(**cfg)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("CREATE DATABASE IF NOT EXISTS hangtian DEFAULT CHARACTER SET utf8mb4")
+                cur.execute("USE hangtian")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                      id INT AUTO_INCREMENT PRIMARY KEY,
+                      username VARCHAR(64) NOT NULL UNIQUE,
+                      password_hash CHAR(64) NOT NULL,
+                      role VARCHAR(32) NOT NULL DEFAULT '观察员',
+                      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """)
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+@app.post("/api/register")
+def register(body: dict = Body(...)) -> dict:
+    name = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    if not name or not password:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "账号和密码不能为空"})
+    if not _init_users_table():
+        return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
+    try:
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM users WHERE username = %s", (name,))
+                if cur.fetchone():
+                    return JSONResponse(status_code=400, content={"ok": False, "error": "账号已存在"})
+                cur.execute(
+                    "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s)",
+                    (name, hashlib.sha256(password.encode("utf-8")).hexdigest(), "观察员"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        return JSONResponse(status_code=503, content={"ok": False, "error": "注册失败，请稍后重试"})
+    return {"ok": True, "username": name, "role": "观察员"}
+
+
+@app.post("/api/login")
+def login(body: dict = Body(...)) -> dict:
+    name = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    if not _init_users_table():
+        return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
+    try:
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT password_hash, role FROM users WHERE username = %s", (name,)
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
+
+    if not row or row[0] != hashlib.sha256(password.encode("utf-8")).hexdigest():
+        return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
+    return {"ok": True, "username": name, "role": row[1], "source": "mysql"}
+
+
+@app.post("/api/guest")
+def guest_login() -> dict:
+    """游客直接登录，不查库、不写库。"""
+    return {"ok": True, "username": "guest", "role": "观察员", "source": "guest"}
+
+
+@app.post("/api/rocket/preset")
+def rocket_preset(body: dict = Body(...)) -> dict:
+    preset = next((r for r in ROCKETS if r["id"] == body.get("id")), None)
+    if not preset:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "未知火箭型号"})
+    rocket.reset(preset["sim"])
+    return {"ok": True, "id": preset["id"], "name": preset["name"]}
+
+
+@app.post("/api/satellite/preset")
+def satellite_preset(body: dict = Body(...)) -> dict:
+    preset = next((s for s in SATELLITES if s["id"] == body.get("id")), None)
+    if not preset:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "未知卫星"})
+    satellite.reset({
+        "perigee_alt": preset["alt"],
+        "eccentricity": preset["ecc"],
+        "inclination": preset["inc"],
+        "time_scale": 60,
+    })
+    return {"ok": True, "id": preset["id"], "name": preset["name"]}
+
+
+@app.post("/api/rocket/launch")
+def rocket_launch() -> dict:
+    rocket.launch()
+    return {"ok": True, "running": rocket.running}
+
+
+@app.post("/api/rocket/reset")
+def rocket_reset(config: dict = Body(default={})) -> dict:
+    rocket.reset(config)
+    return {"ok": True}
+
+
+@app.post("/api/rocket/throttle")
+def rocket_throttle(body: dict = Body(...)) -> dict:
+    rocket.set_throttle(float(body.get("value", 1.0)))
+    return {"ok": True, "throttle": rocket.throttle}
+
+
+@app.post("/api/satellite/config")
+def satellite_config(config: dict = Body(...)) -> dict:
+    satellite.reset(config)
+    return {"ok": True}
+
+
+@app.post("/api/satellite/toggle")
+def satellite_toggle() -> dict:
+    satellite.running = not satellite.running
+    return {"ok": True, "running": satellite.running}
+
+
+@app.post("/api/mission/command")
+def mission_command(body: dict = Body(...)) -> dict:
+    return mission.command(str(body.get("command", "")))
+
+
+@app.post("/api/galaxy/select")
+def galaxy_select(body: dict = Body(...)) -> dict:
+    galaxy.select(int(body.get("index", 0)))
+    return {"ok": True, "selected": galaxy.selected}
+
+
+@app.post("/api/galaxy/config")
+def galaxy_config(body: dict = Body(...)) -> dict:
+    if "speed" in body:
+        galaxy.set_speed(body["speed"])
+    if "running" in body:
+        galaxy.running = bool(body["running"])
+    if body.get("reset"):
+        galaxy.reset()
+    return {"ok": True, "speed": galaxy.speed, "running": galaxy.running}
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws.accept()
+    connections.add(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        connections.discard(ws)
+
+
+async def ticker() -> None:
+    """10Hz 推进仿真并向所有客户端广播。"""
+    while True:
+        rocket.step(0.1)
+        satellite.step(0.1)
+        galaxy.step(0.1)
+        payload = snapshot()
+        for ws in list(connections):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                connections.discard(ws)
+        await asyncio.sleep(0.1)
+
+
+@app.on_event("startup")
+async def startup() -> None:
+    asyncio.create_task(ticker())
+
+
+# 构建后的前端可直接由后端托管（兼容本地 backend/ 结构与容器 /app 结构）
+_base = Path(__file__).resolve().parent
+_candidates = [_base.parent / "frontend" / "dist", _base / "frontend" / "dist"]
+_dist = next((p for p in _candidates if p.is_dir()), None)
+if _dist is not None:
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=str(_dist), html=True), name="frontend")

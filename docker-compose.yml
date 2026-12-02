@@ -1,0 +1,41 @@
+services:
+  db:
+    image: mysql:8.0
+    container_name: aerospace-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: hangtian
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  app:
+    build: .
+    image: aerospace-sim:local
+    container_name: aerospace-web
+    restart: unless-stopped
+    ports:
+      - "80:8000"
+      - "8000:8000"
+    environment:
+      HT_DB_HOST: db
+      HT_DB_PORT: 3306
+      HT_DB_USER: root
+      HT_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  mysql_data:

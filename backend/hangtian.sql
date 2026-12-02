@@ -1,0 +1,13 @@
+-- 航天模拟中心账号库
+CREATE DATABASE IF NOT EXISTS hangtian DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE hangtian;
+
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(64) NOT NULL UNIQUE,
+  password_hash CHAR(64) NOT NULL COMMENT 'SHA-256 hex',
+  role VARCHAR(32) NOT NULL DEFAULT '观察员',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 不预置账号，由用户在登录页注册。
