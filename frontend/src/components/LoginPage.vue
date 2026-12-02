@@ -61,10 +61,6 @@ async function submit() {
   if (data) emit('success', { username: data.username, role: data.role, remember: remember.value })
 }
 
-async function guest() {
-  const data = await request('guest', {})
-  if (data) emit('success', { username: data.username, role: data.role, remember: false })
-}
 </script>
 
 <template>
@@ -105,9 +101,6 @@ async function guest() {
         {{ loading ? '请稍候...' : (mode === 'login' ? '进入控制台 →' : '注册账号') }}
       </button>
 
-      <button class="btn ghost login-guest" type="button" :disabled="loading" @click="guest">游客直接登录 →</button>
-
-      <div class="login-demo">注册后账号保存在 hangtian 数据库</div>
     </form>
 
     <div class="login-foot">公开视频素材 · 火箭发射与在轨影像</div>
