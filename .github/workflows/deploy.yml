@@ -43,6 +43,16 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打包源码
+        run: |
+          tar czf /tmp/src.tar.gz \
+            --exclude=.git --exclude=node_modules --exclude=dist \
+            --exclude=.env --exclude=__pycache__ .
+          ls -lh /tmp/src.tar.gz
+
       - name: 配置 SSH
         run: |
           mkdir -p ~/.ssh
@@ -50,18 +60,25 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
 
-      - name: 拉取代码并重建容器
+      - name: 上传源码
         env:
           HOST: ${{ secrets.ECS_HOST }}
           USER: ${{ secrets.ECS_USER }}
         run: |
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -o ConnectTimeout=20 "$USER@$HOST" '
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -o ConnectTimeout=30 \
+            /tmp/src.tar.gz "$USER@$HOST:/tmp/src.tar.gz"
+
+      - name: 解压并重建容器
+        env:
+          HOST: ${{ secrets.ECS_HOST }}
+          USER: ${{ secrets.ECS_USER }}
+          SHA: ${{ github.sha }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -o ConnectTimeout=30 "$USER@$HOST" '
             set -e
             cd /opt/aerospace-sim
-            echo "=== 拉取最新代码 ==="
-            git fetch --depth 1 origin main
-            git reset --hard FETCH_HEAD
-            git log --oneline -1
+            echo "=== 解压新代码 (commit '"$SHA"') ==="
+            tar xzf /tmp/src.tar.gz
             echo "=== 构建镜像 ==="
             docker compose build
             echo "=== 重启应用容器 ==="
