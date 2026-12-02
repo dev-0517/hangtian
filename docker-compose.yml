@@ -21,7 +21,7 @@ services:
 
   app:
     build: .
-    image: aerospace-sim:local
+    image: ${APP_IMAGE:-aerospace-sim:local}
     container_name: aerospace-web
     restart: unless-stopped
     ports:
