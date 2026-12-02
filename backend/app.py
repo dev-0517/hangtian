@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import os
+import re
 from pathlib import Path
 
 from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
@@ -57,7 +58,7 @@ def get_facts() -> dict:
     return {"rockets": ROCKETS, "launches": LAUNCHES, "satellites": SATELLITES}
 
 
-# 账号：全部存 MySQL 的 hangtian.users；不预置任何账号，用户自行注册或游客直接登录
+# 账号：全部存 MySQL 的 hangtian.users；不预置任何账号，用户自行注册
 DB_CFG = {
     "host": os.getenv("HT_DB_HOST", "127.0.0.1"),
     "port": int(os.getenv("HT_DB_PORT", "3306")),
@@ -87,11 +88,22 @@ def _init_users_table() -> bool:
                     CREATE TABLE IF NOT EXISTS users (
                       id INT AUTO_INCREMENT PRIMARY KEY,
                       username VARCHAR(64) NOT NULL UNIQUE,
+                      phone VARCHAR(20) NULL UNIQUE,
+                      email VARCHAR(120) NULL UNIQUE,
                       password_hash CHAR(64) NOT NULL,
                       role VARCHAR(32) NOT NULL DEFAULT '观察员',
                       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """)
+                cur.execute("""
+                    SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = 'hangtian' AND TABLE_NAME = 'users'
+                """)
+                cols = {r[0] for r in cur.fetchall()}
+                if "phone" not in cols:
+                    cur.execute("ALTER TABLE users ADD COLUMN phone VARCHAR(20) NULL UNIQUE")
+                if "email" not in cols:
+                    cur.execute("ALTER TABLE users ADD COLUMN email VARCHAR(120) NULL UNIQUE")
         finally:
             conn.close()
         return True
@@ -99,36 +111,72 @@ def _init_users_table() -> bool:
         return False
 
 
+PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+KINDS = {"account", "phone", "email"}
+
+
+def _identity(body: dict) -> str:
+    return str(body.get("identity") or body.get("username") or "").strip()
+
+
+def _check_identity(kind: str, value: str) -> str | None:
+    if kind == "phone" and not PHONE_RE.match(value):
+        return "手机号格式不正确（需 11 位大陆手机号）"
+    if kind == "email" and not EMAIL_RE.match(value):
+        return "邮箱格式不正确"
+    if kind == "account" and not (2 <= len(value) <= 32):
+        return "账号需 2-32 个字符"
+    return None
+
+
 @app.post("/api/register")
 def register(body: dict = Body(...)) -> dict:
-    name = str(body.get("username", "")).strip()
+    kind = str(body.get("kind") or "account").strip()
+    if kind not in KINDS:
+        kind = "account"
+    identity = _identity(body)
     password = str(body.get("password", ""))
-    if not name or not password:
+    if not identity or not password:
         return JSONResponse(status_code=400, content={"ok": False, "error": "账号和密码不能为空"})
+    err = _check_identity(kind, identity)
+    if err:
+        return JSONResponse(status_code=400, content={"ok": False, "error": err})
     if not _init_users_table():
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
     try:
         conn = _connect()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT id FROM users WHERE username = %s", (name,))
-                if cur.fetchone():
-                    return JSONResponse(status_code=400, content={"ok": False, "error": "账号已存在"})
                 cur.execute(
-                    "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s)",
-                    (name, hashlib.sha256(password.encode("utf-8")).hexdigest(), "观察员"),
+                    "SELECT id FROM users WHERE username = %s OR phone = %s OR email = %s",
+                    (identity, identity, identity),
+                )
+                if cur.fetchone():
+                    label = {"account": "账号", "phone": "手机号", "email": "邮箱"}[kind]
+                    return JSONResponse(status_code=400, content={"ok": False, "error": f"该{label}已注册"})
+                cur.execute(
+                    "INSERT INTO users (username, phone, email, password_hash, role) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (
+                        identity,
+                        identity if kind == "phone" else None,
+                        identity if kind == "email" else None,
+                        hashlib.sha256(password.encode("utf-8")).hexdigest(),
+                        "观察员",
+                    ),
                 )
             conn.commit()
         finally:
             conn.close()
     except Exception:
         return JSONResponse(status_code=503, content={"ok": False, "error": "注册失败，请稍后重试"})
-    return {"ok": True, "username": name, "role": "观察员"}
+    return {"ok": True, "username": identity, "role": "观察员", "kind": kind}
 
 
 @app.post("/api/login")
 def login(body: dict = Body(...)) -> dict:
-    name = str(body.get("username", "")).strip()
+    identity = _identity(body)
     password = str(body.get("password", ""))
     if not _init_users_table():
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
@@ -137,7 +185,9 @@ def login(body: dict = Body(...)) -> dict:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT password_hash, role FROM users WHERE username = %s", (name,)
+                    "SELECT password_hash, role, username FROM users "
+                    "WHERE username = %s OR phone = %s OR email = %s LIMIT 1",
+                    (identity, identity, identity),
                 )
                 row = cur.fetchone()
         finally:
@@ -147,7 +197,7 @@ def login(body: dict = Body(...)) -> dict:
 
     if not row or row[0] != hashlib.sha256(password.encode("utf-8")).hexdigest():
         return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
-    return {"ok": True, "username": name, "role": row[1], "source": "mysql"}
+    return {"ok": True, "username": row[2], "role": row[1], "source": "mysql"}
 
 
 @app.post("/api/guest")
