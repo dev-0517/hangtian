@@ -18,9 +18,33 @@ const KINDS = [
 ]
 const username = ref('')
 const password = ref('')
+const code = ref('')
+const countdown = ref(0)
 const remember = ref(true)
 const error = ref('')
 const loading = ref(false)
+let timer = null
+
+// 是否需要验证码：注册手机号，或登录选短信方式
+const needCode = () => (mode.value === 'register' && regKind.value === 'phone') ||
+  (mode.value === 'login' && loginMethod.value === 'sms')
+const loginMethod = ref('password') // password | sms
+
+async function sendCode() {
+  if (countdown.value > 0) return
+  if (!PHONE()) { error.value = '请输入正确的 11 位手机号'; return }
+  error.value = ''
+  const res = await fetch('/api/sms/send', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone: username.value }),
+  })
+  const data = await res.json()
+  if (!res.ok || !data.ok) { error.value = data.error || '验证码发送失败'; return }
+  if (data.demo_code) error.value = `演示验证码：${data.demo_code}（未配置短信凭证，验证码直接显示）`
+  else { error.value = '验证码已发送，请查收短信'; countdown.value = 60; timer = setInterval(() => { if (--countdown.value <= 0) clearInterval(timer) }, 1000) }
+}
+
+function PHONE() { return /^1[3-9]\d{9}$/.test(username.value) }
 
 function field() {
   if (mode.value === 'login') {
@@ -64,15 +88,20 @@ async function request(path, body) {
 async function submit() {
   if (mode.value === 'register') {
     const data = await request('register', {
-      identity: username.value, password: password.value, kind: regKind.value,
+      identity: username.value, password: password.value, kind: regKind.value, code: code.value,
     })
     if (!data) return
     mode.value = 'login'
+    loginMethod.value = 'password'
     error.value = ''
     password.value = ''
+    code.value = ''
     return
   }
-  const data = await request('login', { identity: username.value, password: password.value })
+  const body = loginMethod.value === 'sms'
+    ? { identity: username.value, code: code.value, method: 'sms' }
+    : { identity: username.value, password: password.value }
+  const data = await request('login', body)
   if (data) emit('success', { username: data.username, role: data.role, remember: remember.value })
 }
 
@@ -100,17 +129,29 @@ async function submit() {
       </div>
 
       <div v-if="mode === 'register'" class="login-mode">
-        <button v-for="k in KINDS" :key="k.id" type="button" :class="{ on: regKind === k.id }" @click="regKind = k.id; error = ''">{{ k.label }}</button>
+        <button v-for="k in KINDS" :key="k.id" type="button" :class="{ on: regKind === k.id }" @click="regKind = k.id; code = ''; error = ''">{{ k.label }}</button>
+      </div>
+      <div v-else class="login-mode">
+        <button type="button" :class="{ on: loginMethod === 'password' }" @click="loginMethod = 'password'; code = ''; error = ''">密码登录</button>
+        <button type="button" :class="{ on: loginMethod === 'sms' }" @click="loginMethod = 'sms'; error = ''">短信登录</button>
       </div>
 
       <label class="login-field">
         <span>{{ field().name }}</span>
         <input v-model="username" :type="field().type" autocomplete="username" :placeholder="field().placeholder" />
       </label>
-      <label class="login-field">
+      <label v-if="!needCode()" class="login-field">
         <span>密码</span>
         <input v-model="password" type="password" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" placeholder="输入密码" />
       </label>
+
+      <div v-if="needCode()" class="login-field">
+        <span>短信验证码</span>
+        <div class="btn-row">
+          <input v-model="code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码" @keyup.enter="submit" />
+          <button class="btn code-btn" type="button" :disabled="countdown > 0" @click="sendCode">{{ countdown > 0 ? countdown + 's' : '获取验证码' }}</button>
+        </div>
+      </div>
 
       <label v-if="mode === 'login'" class="login-remember"><input v-model="remember" type="checkbox" /> 记住登录状态</label>
 
