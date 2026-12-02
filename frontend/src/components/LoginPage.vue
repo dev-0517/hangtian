@@ -10,11 +10,24 @@ const videoIndex = ref(0)
 
 const emit = defineEmits(['success'])
 const mode = ref('login') // login | register
+const regKind = ref('account') // account | phone | email
+const KINDS = [
+  { id: 'account', name: '账号', label: '账号', placeholder: '输入账号（2-32 字符）', type: 'text' },
+  { id: 'phone', name: '手机号', label: '手机号', placeholder: '输入 11 位手机号', type: 'tel' },
+  { id: 'email', name: '邮箱', label: '邮箱', placeholder: '输入邮箱地址', type: 'email' },
+]
 const username = ref('')
 const password = ref('')
 const remember = ref(true)
 const error = ref('')
 const loading = ref(false)
+
+function field() {
+  if (mode.value === 'login') {
+    return { name: '账号 / 手机号 / 邮箱', placeholder: '输入账号、手机号或邮箱', type: 'text' }
+  }
+  return KINDS.find(k => k.id === regKind.value)
+}
 
 function nextVideo() {
   if (videoIndex.value < VIDEOS.length - 1) videoIndex.value++
@@ -50,14 +63,16 @@ async function request(path, body) {
 
 async function submit() {
   if (mode.value === 'register') {
-    const data = await request('register', { username: username.value, password: password.value })
+    const data = await request('register', {
+      identity: username.value, password: password.value, kind: regKind.value,
+    })
     if (!data) return
     mode.value = 'login'
     error.value = ''
     password.value = ''
     return
   }
-  const data = await request('login', { username: username.value, password: password.value })
+  const data = await request('login', { identity: username.value, password: password.value })
   if (data) emit('success', { username: data.username, role: data.role, remember: remember.value })
 }
 
@@ -84,9 +99,13 @@ async function submit() {
         <button type="button" :class="{ on: mode === 'register' }" @click="switchMode('register')">注册</button>
       </div>
 
+      <div v-if="mode === 'register'" class="login-mode">
+        <button v-for="k in KINDS" :key="k.id" type="button" :class="{ on: regKind === k.id }" @click="regKind = k.id; error = ''">{{ k.label }}</button>
+      </div>
+
       <label class="login-field">
-        <span>账号</span>
-        <input v-model="username" type="text" autocomplete="username" placeholder="输入账号" />
+        <span>{{ field().name }}</span>
+        <input v-model="username" :type="field().type" autocomplete="username" :placeholder="field().placeholder" />
       </label>
       <label class="login-field">
         <span>密码</span>
