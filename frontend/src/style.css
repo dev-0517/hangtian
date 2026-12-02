@@ -95,6 +95,9 @@ body::before {
 .btn.ghost { color: var(--muted); border-color: var(--line); background: transparent; }
 .btn.ghost:hover { color: var(--text); }
 .btn-row { display: flex; gap: 8px; }
+.btn-row input { flex: 1; min-width: 0; }
+.code-btn { width: auto; flex: 0 0 auto; padding: 11px 12px; letter-spacing: 1px; white-space: nowrap; }
+.code-btn:disabled { opacity: 0.55; cursor: default; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .stat { padding: 10px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
