@@ -1,9 +1,13 @@
 """航天模拟数据中心：FastAPI + WebSocket 实时推送。"""
 import asyncio
 import hashlib
+import json
 import os
 import re
+import secrets
+import time
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -130,6 +134,62 @@ def _check_identity(kind: str, value: str) -> str | None:
     return None
 
 
+# 短信验证码（Spug 推送助手）：完整调用 URL 含模板编码，从环境变量读取，切勿写入前端。
+# 未配置 SPUG_SMS_URL 时自动进入演示模式：不真正发短信，验证码随响应返回，方便本地验收。
+SPUG_SMS_URL = os.getenv("SPUG_SMS_URL", "").strip()
+SMS_TTL = 300  # 验证码有效期 5 分钟
+_SMS_CODES: dict[str, tuple[str, float]] = {}  # phone -> (code, 过期时间戳)
+
+
+def _sms_demo() -> bool:
+    return not SPUG_SMS_URL
+
+
+def _send_sms(phone: str, code: str) -> tuple[bool, str]:
+    """调用 Spug 短信接口。返回 (是否成功, 说明)。"""
+    if _sms_demo():
+        return True, "demo"
+    try:
+        body = json.dumps({"to": phone, "code": code}).encode("utf-8")
+        req = Request(SPUG_SMS_URL, data=body,
+                      headers={"Content-Type": "application/json"}, method="POST")
+        with urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("code") == 200:
+            return True, data.get("request_id", "")
+        return False, str(data.get("msg", "发送失败"))
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _check_sms(phone: str, code: str) -> bool:
+    item = _SMS_CODES.get(phone)
+    if not item:
+        return False
+    real_code, expire = item
+    if time.time() > expire or str(code).strip() != real_code:
+        _SMS_CODES.pop(phone, None)
+        return False
+    _SMS_CODES.pop(phone, None)
+    return True
+
+
+@app.post("/api/sms/send")
+def sms_send(body: dict = Body(...)) -> dict:
+    phone = str(body.get("phone") or body.get("identity") or "").strip()
+    if not PHONE_RE.match(phone):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请输入正确的 11 位手机号"})
+    code = f"{secrets.randbelow(900000) + 100000}"
+    ok, info = _send_sms(phone, code)
+    if not ok:
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"短信发送失败：{info}"})
+    _SMS_CODES[phone] = (code, time.time() + SMS_TTL)
+    data = {"ok": True, "msg": "验证码已发送"}
+    if _sms_demo():
+        data["demo_code"] = code  # 演示模式直接回传，便于验收
+    return data
+
+
 @app.post("/api/register")
 def register(body: dict = Body(...)) -> dict:
     kind = str(body.get("kind") or "account").strip()
@@ -142,6 +202,8 @@ def register(body: dict = Body(...)) -> dict:
     err = _check_identity(kind, identity)
     if err:
         return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    if kind == "phone" and not _check_sms(identity, str(body.get("code", ""))):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "验证码错误或已过期"})
     if not _init_users_table():
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
     try:
@@ -178,6 +240,11 @@ def register(body: dict = Body(...)) -> dict:
 def login(body: dict = Body(...)) -> dict:
     identity = _identity(body)
     password = str(body.get("password", ""))
+    by_code = str(body.get("method", "")) == "sms" or bool(body.get("code"))
+    if by_code and not PHONE_RE.match(identity):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "短信登录需使用手机号"})
+    if not by_code and not password:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "密码不能为空"})
     if not _init_users_table():
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
     try:
@@ -195,7 +262,12 @@ def login(body: dict = Body(...)) -> dict:
     except Exception:
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
 
-    if not row or row[0] != hashlib.sha256(password.encode("utf-8")).hexdigest():
+    if not row:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
+    if by_code:
+        if not _check_sms(identity, str(body.get("code", ""))):
+            return JSONResponse(status_code=401, content={"ok": False, "error": "验证码错误或已过期"})
+    elif row[0] != hashlib.sha256(password.encode("utf-8")).hexdigest():
         return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
     return {"ok": True, "username": row[2], "role": row[1], "source": "mysql"}
 
