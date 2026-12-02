@@ -197,8 +197,12 @@ def register(body: dict = Body(...)) -> dict:
         kind = "account"
     identity = _identity(body)
     password = str(body.get("password", ""))
-    if not identity or not password:
-        return JSONResponse(status_code=400, content={"ok": False, "error": "账号和密码不能为空"})
+    if not identity or (kind != "phone" and not password):
+        msg = "手机号不能为空" if kind == "phone" else "账号和密码不能为空"
+        return JSONResponse(status_code=400, content={"ok": False, "error": msg})
+    # 手机号注册免密码：未填密码时随机生成，之后用短信验证码登录
+    if kind == "phone" and not password:
+        password = secrets.token_hex(16)
     err = _check_identity(kind, identity)
     if err:
         return JSONResponse(status_code=400, content={"ok": False, "error": err})
