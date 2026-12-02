@@ -25,6 +25,8 @@ def main() -> None:
                 CREATE TABLE IF NOT EXISTS users (
                   id INT AUTO_INCREMENT PRIMARY KEY,
                   username VARCHAR(64) NOT NULL UNIQUE,
+                  phone VARCHAR(20) NULL UNIQUE,
+                  email VARCHAR(120) NULL UNIQUE,
                   password_hash CHAR(64) NOT NULL,
                   role VARCHAR(32) NOT NULL DEFAULT '观察员',
                   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
