@@ -134,24 +134,20 @@ def _check_identity(kind: str, value: str) -> str | None:
     return None
 
 
-# 短信验证码（Spug 推送助手）：完整调用 URL 含模板编码，从环境变量读取，切勿写入前端。
-# 未配置 SPUG_SMS_URL 时自动进入演示模式：不真正发短信，验证码随响应返回，方便本地验收。
+# 验证码（Spug 推送助手）：完整调用 URL 含模板编码，从环境变量读取，切勿写入前端。
+# 未配置对应 URL 时自动进入演示模式：不真正发送，验证码随响应返回，方便本地验收。
 SPUG_SMS_URL = os.getenv("SPUG_SMS_URL", "").strip()
+SPUG_MAIL_URL = os.getenv("SPUG_MAIL_URL", "").strip()
 SMS_TTL = 300  # 验证码有效期 5 分钟
-_SMS_CODES: dict[str, tuple[str, float]] = {}  # phone -> (code, 过期时间戳)
+_SMS_CODES: dict[str, tuple[str, float]] = {}  # target -> (code, 过期时间戳)
 
 
-def _sms_demo() -> bool:
-    return not SPUG_SMS_URL
-
-
-def _send_sms(phone: str, code: str) -> tuple[bool, str]:
-    """调用 Spug 短信接口。返回 (是否成功, 说明)。"""
-    if _sms_demo():
+def _post_spug(url: str, payload: dict) -> tuple[bool, str]:
+    if not url:
         return True, "demo"
     try:
-        body = json.dumps({"to": phone, "code": code}).encode("utf-8")
-        req = Request(SPUG_SMS_URL, data=body,
+        body = json.dumps(payload).encode("utf-8")
+        req = Request(url, data=body,
                       headers={"Content-Type": "application/json"}, method="POST")
         with urlopen(req, timeout=12) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -162,32 +158,46 @@ def _send_sms(phone: str, code: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def _check_sms(phone: str, code: str) -> bool:
-    item = _SMS_CODES.get(phone)
+def _check_code(target: str, code: str) -> bool:
+    item = _SMS_CODES.get(target)
     if not item:
         return False
     real_code, expire = item
     if time.time() > expire or str(code).strip() != real_code:
-        _SMS_CODES.pop(phone, None)
+        _SMS_CODES.pop(target, None)
         return False
-    _SMS_CODES.pop(phone, None)
+    _SMS_CODES.pop(target, None)
     return True
+
+
+@app.post("/api/code/send")
+def code_send(body: dict = Body(...)) -> dict:
+    """统一发码：手机号走短信，邮箱走邮件。"""
+    target = str(body.get("target") or body.get("phone") or body.get("identity") or "").strip()
+    is_mail = EMAIL_RE.match(target) is not None
+    if not is_mail and not PHONE_RE.match(target):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "请输入正确的手机号或邮箱"})
+    url = SPUG_MAIL_URL if is_mail else SPUG_SMS_URL
+    code = f"{secrets.randbelow(900000) + 100000}"
+    payload = ({"to": target, "scene": "登录验证", "code": code, "minute": "5"}
+               if is_mail else {"to": target, "code": code})
+    ok, info = _post_spug(url, payload)
+    if not ok:
+        return JSONResponse(status_code=502, content={"ok": False, "error": f"验证码发送失败：{info}"})
+    _SMS_CODES[target] = (code, time.time() + SMS_TTL)
+    data = {"ok": True, "msg": "验证码已发送"}
+    if not url:
+        data["demo_code"] = code  # 演示模式直接回传，便于验收
+    return data
 
 
 @app.post("/api/sms/send")
 def sms_send(body: dict = Body(...)) -> dict:
-    phone = str(body.get("phone") or body.get("identity") or "").strip()
-    if not PHONE_RE.match(phone):
-        return JSONResponse(status_code=400, content={"ok": False, "error": "请输入正确的 11 位手机号"})
-    code = f"{secrets.randbelow(900000) + 100000}"
-    ok, info = _send_sms(phone, code)
-    if not ok:
-        return JSONResponse(status_code=502, content={"ok": False, "error": f"短信发送失败：{info}"})
-    _SMS_CODES[phone] = (code, time.time() + SMS_TTL)
-    data = {"ok": True, "msg": "验证码已发送"}
-    if _sms_demo():
-        data["demo_code"] = code  # 演示模式直接回传，便于验收
-    return data
+    """兼容旧接口：只接受手机号。"""
+    body = dict(body)
+    body["target"] = body.get("phone") or body.get("identity") or ""
+    result = code_send(body)
+    return result
 
 
 @app.post("/api/register")
@@ -197,17 +207,17 @@ def register(body: dict = Body(...)) -> dict:
         kind = "account"
     identity = _identity(body)
     password = str(body.get("password", ""))
-    if not identity or (kind != "phone" and not password):
-        msg = "手机号不能为空" if kind == "phone" else "账号和密码不能为空"
-        return JSONResponse(status_code=400, content={"ok": False, "error": msg})
-    # 手机号注册免密码：未填密码时随机生成，之后用短信验证码登录
-    if kind == "phone" and not password:
+    if not identity or (kind == "account" and not password):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "账号和密码不能为空"})
+    # 手机号/邮箱注册免密码：用验证码验证归属，密码随机生成，之后用验证码登录
+    if kind in ("phone", "email") and not password:
         password = secrets.token_hex(16)
     err = _check_identity(kind, identity)
     if err:
         return JSONResponse(status_code=400, content={"ok": False, "error": err})
-    if kind == "phone" and not _check_sms(identity, str(body.get("code", ""))):
-        return JSONResponse(status_code=400, content={"ok": False, "error": "验证码错误或已过期"})
+    if kind in ("phone", "email") and not _check_code(identity, str(body.get("code", ""))):
+        label = "手机号" if kind == "phone" else "邮箱"
+        return JSONResponse(status_code=400, content={"ok": False, "error": f"{label}验证码错误或已过期"})
     if not _init_users_table():
         return JSONResponse(status_code=503, content={"ok": False, "error": "数据库未连接，请检查 MySQL"})
     try:
@@ -244,9 +254,9 @@ def register(body: dict = Body(...)) -> dict:
 def login(body: dict = Body(...)) -> dict:
     identity = _identity(body)
     password = str(body.get("password", ""))
-    by_code = str(body.get("method", "")) == "sms" or bool(body.get("code"))
-    if by_code and not PHONE_RE.match(identity):
-        return JSONResponse(status_code=400, content={"ok": False, "error": "短信登录需使用手机号"})
+    by_code = str(body.get("method", "")) in ("sms", "mail") or bool(body.get("code"))
+    if by_code and not (PHONE_RE.match(identity) or EMAIL_RE.match(identity)):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "验证码登录需使用手机号或邮箱"})
     if not by_code and not password:
         return JSONResponse(status_code=400, content={"ok": False, "error": "密码不能为空"})
     if not _init_users_table():
@@ -269,7 +279,7 @@ def login(body: dict = Body(...)) -> dict:
     if not row:
         return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
     if by_code:
-        if not _check_sms(identity, str(body.get("code", ""))):
+        if not _check_code(identity, str(body.get("code", ""))):
             return JSONResponse(status_code=401, content={"ok": False, "error": "验证码错误或已过期"})
     elif row[0] != hashlib.sha256(password.encode("utf-8")).hexdigest():
         return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
