@@ -1,11 +1,19 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
 
-const props = defineProps({ galaxy: { type: Object, default: null } })
-const g = computed(() => props.galaxy || { planets: [], moon: {}, selected: 2 })
+const props = defineProps({
+  galaxy: { type: Object, default: null },
+  rocket: { type: Object, default: null },
+})
+const g = computed(() => props.galaxy || { planets: [], moon: {}, selected: 2, spacecraft: [] })
+const r = computed(() => props.rocket || {})
 const canvas = ref(null)
-const speed = ref(2)
+
+const zoom = ref(1)
+const pan = ref({ x: 0, y: 0 })
+const lockEarth = ref(false)
+let dragStart = null
 
 const stars = Array.from({ length: 260 }, (_, i) => ({
   x: (i * 137.508) % 100,
@@ -32,13 +40,17 @@ function draw() {
   const { ctx, w, h } = c
   const d = g.value
   const planets = d.planets || []
+  const craft = d.spacecraft || []
+  const earth = planets[2]
+  const baseK = Math.min(w * 0.43, h * 0.88) / Math.sqrt(40)
+  const k = baseK * zoom.value
   const cx = w / 2
   const cy = h / 2
-  const k = Math.min(w * 0.43, h * 0.88) / Math.sqrt(40)
-  const pos = (p) => {
-    const R = Math.sqrt(p.a) * k
-    return [cx + Math.cos(p.angle) * R, cy + Math.sin(p.angle) * R * 0.5]
-  }
+  // 锁定地球时平移坐标，使地球居中
+  const ex = lockEarth.value && earth ? earth.x : 0
+  const ey = lockEarth.value && earth ? earth.y : 0
+  const sx = (x) => cx + pan.value.x + (x - ex) * k
+  const sy = (y) => cy + pan.value.y + (y - ey) * k * 0.5
 
   const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) * 0.75)
   bg.addColorStop(0, '#0a1024')
@@ -73,101 +85,170 @@ function draw() {
     ctx.strokeStyle = p.id === d.selected ? 'rgba(60,224,255,0.55)' : 'rgba(110,150,190,0.13)'
     ctx.lineWidth = p.id === d.selected ? 1.4 : 0.8
     ctx.beginPath()
-    ctx.ellipse(cx, cy, R, R * 0.5, 0, 0, Math.PI * 2)
+    ctx.ellipse(sx(0), sy(0), R, R * 0.5, 0, 0, Math.PI * 2)
     ctx.stroke()
   })
 
-  const sunGlow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 46)
+  // 太阳
+  const sunX = sx(0), sunY = sy(0)
+  const sunR = Math.max(2, Math.min(46, 46 * Math.sqrt(zoom.value)))
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 2, sunX, sunY, sunR * 2)
   sunGlow.addColorStop(0, 'rgba(255,230,130,0.95)')
   sunGlow.addColorStop(0.3, 'rgba(255,170,60,0.45)')
   sunGlow.addColorStop(1, 'rgba(255,140,40,0)')
   ctx.fillStyle = sunGlow
-  ctx.beginPath()
-  ctx.arc(cx, cy, 46, 0, Math.PI * 2)
-  ctx.fill()
+  ctx.beginPath(); ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2); ctx.fill()
   ctx.fillStyle = '#ffd979'
-  ctx.beginPath()
-  ctx.arc(cx, cy, 9, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = 'rgba(120,160,190,0.65)'
-  ctx.font = '9px Consolas, monospace'
-  ctx.fillText('SUN', cx + 13, cy + 3)
+  ctx.beginPath(); ctx.arc(sunX, sunY, Math.max(2, 9 * Math.sqrt(zoom.value)), 0, Math.PI * 2); ctx.fill()
+  if (zoom.value < 6) {
+    ctx.fillStyle = 'rgba(120,160,190,0.65)'
+    ctx.font = '9px Consolas, monospace'
+    ctx.fillText('SUN', sunX + 13, sunY + 3)
+  }
 
   planets.forEach((p) => {
-    const [x, y] = pos(p)
-    const r = 2.5 + 4 * Math.sqrt(p.radius)
-    const glow = ctx.createRadialGradient(x, y, r * 0.3, x, y, r * 2.6)
+    const px = sx(p.x), py = sy(p.y)
+    const pr = 2.5 + 4 * Math.sqrt(p.radius) * Math.min(2.2, Math.sqrt(zoom.value))
+    const glow = ctx.createRadialGradient(px, py, pr * 0.3, px, py, pr * 2.6)
     glow.addColorStop(0, `${p.color}66`)
     glow.addColorStop(1, `${p.color}00`)
     ctx.fillStyle = glow
-    ctx.beginPath()
-    ctx.arc(x, y, r * 2.6, 0, Math.PI * 2)
-    ctx.fill()
+    ctx.beginPath(); ctx.arc(px, py, pr * 2.6, 0, Math.PI * 2); ctx.fill()
 
-    if (p.en === 'Saturn') {
+    if (p.en === 'Saturn' && zoom.value > 1.5) {
       ctx.strokeStyle = 'rgba(227,201,143,0.75)'
       ctx.lineWidth = 2.2
-      ctx.beginPath()
-      ctx.ellipse(x, y, r * 2.1, r * 0.72, -0.35, 0, Math.PI * 2)
-      ctx.stroke()
+      ctx.beginPath(); ctx.ellipse(px, py, pr * 2.1, pr * 0.72, -0.35, 0, Math.PI * 2); ctx.stroke()
     }
-
-    const sphere = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r)
+    const sphere = ctx.createRadialGradient(px - pr * 0.35, py - pr * 0.35, pr * 0.1, px, py, pr)
     sphere.addColorStop(0, '#ffffff')
     sphere.addColorStop(0.25, p.color)
     sphere.addColorStop(1, '#0b1120')
     ctx.fillStyle = sphere
-    ctx.beginPath()
-    ctx.arc(x, y, r, 0, Math.PI * 2)
-    ctx.fill()
+    ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.fill()
 
     if (p.id === d.selected) {
       ctx.strokeStyle = '#3ce0ff'
       ctx.lineWidth = 1
       ctx.setLineDash([3, 3])
-      ctx.beginPath()
-      ctx.arc(x, y, r + 7, 0, Math.PI * 2)
-      ctx.stroke()
+      ctx.beginPath(); ctx.arc(px, py, pr + 7, 0, Math.PI * 2); ctx.stroke()
       ctx.setLineDash([])
-      ctx.fillStyle = '#3ce0ff'
-      ctx.font = '10px Consolas, monospace'
-      ctx.fillText(p.name, x + r + 11, y - 4)
-      ctx.fillStyle = 'rgba(120,170,200,0.8)'
-      ctx.font = '9px Consolas, monospace'
-      ctx.fillText(`${p.a} AU`, x + r + 11, y + 8)
+      if (zoom.value < 10) {
+        ctx.fillStyle = '#3ce0ff'
+        ctx.font = '10px Consolas, monospace'
+        ctx.fillText(p.name, px + pr + 11, py - 4)
+        ctx.fillStyle = 'rgba(120,170,200,0.8)'
+        ctx.font = '9px Consolas, monospace'
+        ctx.fillText(`${p.a} AU`, px + pr + 11, py + 8)
+      }
     }
   })
 
-  if (d.moon && planets[2]) {
-    const earth = planets[2]
-    const moonR = Math.sqrt(earth.a) * k
-    const earthX = cx + Math.cos(earth.angle) * moonR
-    const earthY = cy + Math.sin(earth.angle) * moonR * 0.5
-    const mx = cx + d.moon.x * k
-    const my = cy + d.moon.y * k * 0.5
+  // 月球
+  if (d.moon && earth) {
+    const mx = sx(d.moon.x), my = sy(d.moon.y)
     ctx.strokeStyle = 'rgba(200,220,235,0.22)'
     ctx.lineWidth = 0.8
-    ctx.beginPath()
-    ctx.ellipse(earthX, earthY, 0.045 * k, 0.045 * k * 0.5, 0, 0, Math.PI * 2)
-    ctx.stroke()
+    ctx.beginPath(); ctx.arc(sx(earth.x), sy(earth.y), Math.max(3, 0.045 * k), 0, Math.PI * 2); ctx.stroke()
     ctx.fillStyle = '#d8e2ea'
-    ctx.beginPath()
-    ctx.arc(mx, my, 2.2, 0, Math.PI * 2)
-    ctx.fill()
+    ctx.beginPath(); ctx.arc(mx, my, Math.max(2, 2.2 * Math.min(2.5, Math.sqrt(zoom.value))), 0, Math.PI * 2); ctx.fill()
+  }
+
+  // 近地航天器：放大到一定倍数后显示，绕地球做缓慢示意运动
+  if (earth && zoom.value >= 8) {
+    // 近地轨道在太阳系尺度下极小，放大可视化半径以便观察航天器分布
+    const craftScale = 6
+    const orbitPx = (a) => a * k * craftScale
+    const exPx = sx(earth.x), eyPx = sy(earth.y)
+    const av = Date.now() / 26000  // 示意角速度（真实轨道周期在此时间尺度下不可见）
+    craft.forEach((s, i) => {
+      const angle = av * (1 + (i % 3) * 0.15) + i * 0.68
+      const R = orbitPx(s.a)
+      const px = exPx + Math.cos(angle) * R
+      const py = eyPx + Math.sin(angle) * R * 0.5
+      // 轨道环
+      ctx.strokeStyle = 'rgba(120,180,220,0.18)'
+      ctx.lineWidth = 0.7
+      ctx.beginPath(); ctx.ellipse(exPx, eyPx, R, R * 0.5, 0, 0, Math.PI * 2); ctx.stroke()
+      // 航天器图标
+      const size = Math.max(2.5, 4 * Math.min(2.4, Math.sqrt(zoom.value / 8)))
+      ctx.fillStyle = s.color
+      if (s.kind === 'station' || s.kind === 'module') {
+        ctx.fillRect(px - size / 2, py - size / 4, size, size / 2)
+        ctx.fillRect(px - size, py - size / 6, size * 0.7, size / 3)
+        ctx.fillRect(px + size * 0.3, py - size / 6, size * 0.7, size / 3)
+      } else {
+        ctx.beginPath(); ctx.arc(px, py, size / 2, 0, Math.PI * 2); ctx.fill()
+      }
+      if (zoom.value >= 18) {
+        ctx.fillStyle = s.color
+        ctx.font = '9px Consolas, monospace'
+        const lx = px + size + 4
+        const ly = py + 3 + (i % 3 - 1) * 9
+        ctx.fillText(s.name, lx, ly)
+      }
+    })
+
+    // 用户火箭：入轨后在地球附近显示
+    if (r.value.inOrbit || r.value.apogee >= 100) {
+      const angle = Date.now() / 18000
+      const R = orbitPx(0.0078)
+      const px = exPx + Math.cos(angle) * R
+      const py = eyPx + Math.sin(angle) * R * 0.5
+      ctx.strokeStyle = 'rgba(60,224,255,0.5)'
+      ctx.lineWidth = 1
+      ctx.beginPath(); ctx.ellipse(exPx, eyPx, R, R * 0.5, 0, 0, Math.PI * 2); ctx.stroke()
+      ctx.fillStyle = '#3ce0ff'
+      ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2); ctx.fill()
+      ctx.fillStyle = '#eafcff'
+      ctx.font = '10px Consolas, monospace'
+      ctx.fillText(`🚀 ${r.value.payload || '用户载荷'} · 在轨`, px + 8, py - 6)
+    }
   }
 
   ctx.fillStyle = 'rgba(150,195,220,0.6)'
   ctx.font = '9px Consolas, monospace'
-  ctx.fillText('SOLAR SYSTEM  ·  MILKY WAY', 10, 16)
-  ctx.fillText(`T+${(d.time || 0).toFixed(2)} 地球年`, 10, 30)
+  ctx.fillText(lockEarth.value ? '近地轨道视图 · EARTH ORBIT' : 'SOLAR SYSTEM · MILKY WAY', 10, 16)
+  ctx.fillText(`T+${(d.time || 0).toFixed(2)} 地球年 · ZOOM x${zoom.value.toFixed(1)}`, 10, 30)
 }
 
-watch(() => props.galaxy, draw)
+function focusEarth() {
+  lockEarth.value = true
+  zoom.value = 40
+  pan.value = { x: 0, y: 0 }
+  draw()
+}
+function resetView() {
+  lockEarth.value = false
+  zoom.value = 1
+  pan.value = { x: 0, y: 0 }
+  draw()
+}
+function onWheel(event) {
+  zoom.value = Math.min(120, Math.max(0.6, zoom.value * (event.deltaY < 0 ? 1.18 : 1 / 1.18)))
+  draw()
+}
+function onDown(event) {
+  dragStart = { x: event.clientX, y: event.clientY, panX: pan.value.x, panY: pan.value.y }
+  canvas.value?.setPointerCapture?.(event.pointerId)
+}
+function onMove(event) {
+  if (!dragStart) return
+  pan.value = {
+    x: dragStart.panX + (event.clientX - dragStart.x),
+    y: dragStart.panY + (event.clientY - dragStart.y),
+  }
+  draw()
+}
+function onUp() { dragStart = null }
+
+watch(() => [props.galaxy, props.rocket], draw)
 onMounted(() => { nextTick(draw); window.addEventListener('resize', draw) })
 onUnmounted(() => window.removeEventListener('resize', draw))
 
 const selected = computed(() => (g.value.planets || [])[g.value.selected] || {})
 const totalMoons = computed(() => (g.value.planets || []).reduce((sum, p) => sum + p.moons, 0))
+const craftCount = computed(() => (g.value.spacecraft || []).length)
 </script>
 
 <template>
@@ -206,8 +287,17 @@ const totalMoons = computed(() => (g.value.planets || []).reduce((sum, p) => sum
 
     <div class="col">
       <section class="panel">
-        <div class="panel-head"><span class="panel-title">银河系 · 太阳系星图</span><span class="panel-tag">ORBITAL MAP</span></div>
-        <div class="panel-body" style="padding:8px"><canvas ref="canvas" class="orbit-canvas" style="height:520px"></canvas></div>
+        <div class="panel-head">
+          <span class="panel-title">银河系 · 太阳系星图</span>
+          <div class="panel-head-actions">
+            <button class="panel-toggle" :class="{ on: lockEarth }" @click="lockEarth ? resetView() : focusEarth()">{{ lockEarth ? '全景' : '聚焦地球' }}</button>
+            <span class="panel-tag">ORBITAL MAP</span>
+          </div>
+        </div>
+        <div class="panel-body" style="padding:8px">
+          <canvas ref="canvas" class="orbit-canvas" style="height:520px" @wheel.prevent="onWheel" @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointerleave="onUp"></canvas>
+          <div class="map-hint">滚轮缩放 · 拖拽平移 · 点「聚焦地球」看空间站与在轨载荷</div>
+        </div>
       </section>
     </div>
 
@@ -236,7 +326,7 @@ const totalMoons = computed(() => (g.value.planets || []).reduce((sum, p) => sum
           <div class="stat-grid">
             <div class="stat"><div class="stat-label">已录入天体</div><div class="stat-value" style="font-size:17px">{{ (g.planets || []).length }}</div></div>
             <div class="stat"><div class="stat-label">已知卫星</div><div class="stat-value" style="font-size:17px">{{ totalMoons }}</div></div>
-            <div class="stat"><div class="stat-label">最远轨道</div><div class="stat-value" style="font-size:17px">39.5<span class="stat-unit">AU</span></div></div>
+            <div class="stat"><div class="stat-label">近地航天器</div><div class="stat-value" style="font-size:17px">{{ craftCount }}</div></div>
             <div class="stat"><div class="stat-label">恒星</div><div class="stat-value amber" style="font-size:17px">1</div></div>
           </div>
         </div>
@@ -258,4 +348,7 @@ const totalMoons = computed(() => (g.value.planets || []).reduce((sum, p) => sum
 .body-name { flex: 1; }
 .body-name small { color: var(--muted); font-family: var(--mono); font-size: 9px; margin-left: 4px; }
 .body-au { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.map-hint { margin-top: 6px; font-family: var(--mono); font-size: 9px; color: var(--muted); text-align: center; }
+.orbit-canvas { cursor: grab; touch-action: none; }
+.orbit-canvas:active { cursor: grabbing; }
 </style>

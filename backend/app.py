@@ -298,6 +298,7 @@ def rocket_preset(body: dict = Body(...)) -> dict:
     if not preset:
         return JSONResponse(status_code=404, content={"ok": False, "error": "未知火箭型号"})
     rocket.reset(preset["sim"])
+    rocket.set_model(preset["id"], preset.get("name", ""))
     return {"ok": True, "id": preset["id"], "name": preset["name"]}
 
 
@@ -385,10 +386,14 @@ async def ticker() -> None:
         satellite.step(0.1)
         galaxy.step(0.1)
         payload = snapshot()
-        for ws in list(connections):
-            try:
-                await ws.send_json(payload)
-            except Exception:
+        if connections:
+            stale = []
+            for ws in list(connections):
+                try:
+                    await asyncio.wait_for(ws.send_json(payload), timeout=0.2)
+                except Exception:
+                    stale.append(ws)
+            for ws in stale:
                 connections.discard(ws)
         await asyncio.sleep(0.1)
 

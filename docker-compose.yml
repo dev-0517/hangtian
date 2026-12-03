@@ -33,6 +33,7 @@ services:
       HT_DB_USER: root
       HT_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       SPUG_SMS_URL: ${SPUG_SMS_URL:-}
+      SPUG_MAIL_URL: ${SPUG_MAIL_URL:-}
       TZ: Asia/Shanghai
     depends_on:
       db:

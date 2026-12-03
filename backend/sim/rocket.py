@@ -4,6 +4,23 @@ from typing import Any
 
 G0 = 9.80665
 EARTH_R = 6_371_000.0
+KARMAN_KM = 100.0  # 卡门线：大气层与太空边界
+
+# 大气分层（高度 km，名称）
+ATMOSPHERE_LAYERS = [
+    (0, 12, "对流层", "TROPOSPHERE"),
+    (12, 50, "平流层", "STRATOSPHERE"),
+    (50, 85, "中间层", "MESOSPHERE"),
+    (85, KARMAN_KM, "热层", "THERMOSPHERE"),
+]
+
+
+def atmosphere_at(alt_km: float) -> dict:
+    """根据高度返回当前大气分层与进入太空状态。"""
+    for lo, hi, name, en in ATMOSPHERE_LAYERS:
+        if alt_km < hi:
+            return {"name": name, "en": en, "in_space": False, "boundary_km": hi}
+    return {"name": "外太空", "en": "OUTER SPACE", "in_space": True, "boundary_km": KARMAN_KM}
 
 
 class RocketSim:
@@ -44,6 +61,10 @@ class RocketSim:
         self.max_q = 0.0
         self.events: list[dict] = []
         self.history: list[dict] = []
+        self.debris: list[dict] = []          # 分离的残骸（级间/整流罩）
+        self.model = "cz5"                     # 当前火箭型号 id
+        self.payload = "试验卫星"              # 载荷名称
+        self._karman_logged = False            # 是否已记录突破卡门线
         self._sample_acc = 0.0
         self._log("系统就绪，等待点火指令")
 
@@ -51,6 +72,13 @@ class RocketSim:
         self.events.append({"t": round(self.time, 1), "text": text})
         if len(self.events) > 60:
             self.events.pop(0)
+
+    def _attitude(self) -> tuple[float, float]:
+        if self.phase in ("READY", "LANDED"):
+            return 90.0, 0.0
+        pitch = max(55.0, 90.0 - min(35.0, self.time * 0.28))
+        aoa = 0.0 if self.phase in ("COAST", "DESCENT") else max(0.0, 2.2 * math.sin(self.time / 3.5))
+        return round(pitch, 1), round(aoa, 1)
 
     def launch(self) -> None:
         if self.phase in ("READY", "LANDED"):
@@ -66,6 +94,12 @@ class RocketSim:
     def set_throttle(self, value: float) -> None:
         self.throttle = max(0.0, min(1.0, value))
 
+    def set_model(self, model_id: str, payload: str = "") -> None:
+        """设置火箭型号与载荷名称，用于前端差异化外观与入轨标记。"""
+        self.model = model_id
+        if payload:
+            self.payload = payload
+
     def step(self, dt_real: float) -> None:
         if not self.running:
             return
@@ -73,6 +107,8 @@ class RocketSim:
         steps = max(1, math.ceil(sim_dt / 0.05))
         h = sim_dt / steps
         for _ in range(steps):
+            if not self.running:
+                break
             self._integrate(h)
             self._sample_acc += h
             if self._sample_acc >= 0.5:
@@ -106,6 +142,13 @@ class RocketSim:
         self.max_q = max(self.max_q, q)
         self.apogee = max(self.apogee, self.altitude)
 
+        alt_km = self.altitude / 1000.0
+        if not self._karman_logged and alt_km >= KARMAN_KM:
+            self._karman_logged = True
+            self._log(f"突破卡门线 {KARMAN_KM:.0f}km，进入太空")
+            # 整流罩抛弃，形成伴随残骸
+            self.debris.append({"t": round(self.time, 1), "alt": round(alt_km, 2), "kind": "fairing"})
+
         if self.phase == "IGNITION" and self.time > 2.0:
             self.phase = "ASCENT"
             self._log("一级持续工作，姿态正常")
@@ -116,6 +159,8 @@ class RocketSim:
                 self.fuel = c["stage2_fuel"]
                 self.phase = "ASCENT"
                 self._log(f"级间分离 T+{self.time:.1f}s，二级点火")
+                # 一级箭体分离后开始坠落
+                self.debris.append({"t": round(self.time, 1), "alt": round(self.altitude / 1000.0, 2), "kind": "stage1"})
             else:
                 self.phase = "COAST"
                 self._log("二级燃尽，进入滑行段")
@@ -129,10 +174,13 @@ class RocketSim:
             self._log(f"着陆，飞行结束 T+{self.time:.1f}s")
 
     def _sample(self) -> None:
+        pitch, aoa = self._attitude()
         self.history.append({
             "t": round(self.time, 1),
             "alt": round(self.altitude / 1000.0, 2),
             "vel": round(self.velocity, 1),
+            "pitch": pitch,
+            "aoa": aoa,
         })
         if len(self.history) > 800:
             self.history.pop(0)
@@ -145,6 +193,7 @@ class RocketSim:
         sound_speed = 340.3 * math.sqrt(max(temperature, 200.0) / 288.15)
         mass = self.stage2_dry + self.fuel + (self.stage1_dry if self.stage == 1 else 0.0)
         thrust = (c["stage1_thrust"] if self.stage == 1 else c["stage2_thrust"]) * self.throttle
+        pitch, aoa = self._attitude()
         return {
             "time": round(self.time, 1),
             "altitude": round(self.altitude, 1),
@@ -160,6 +209,14 @@ class RocketSim:
             "maxQ": round(self.max_q, 1),
             "mach": round(abs(self.velocity) / sound_speed, 2),
             "apogee": round(self.apogee / 1000.0, 2),
+            "pitch": pitch,
+            "aoa": aoa,
+            "atmosphere": atmosphere_at(self.altitude / 1000.0),
+            "karmanKm": KARMAN_KM,
+            "inOrbit": self.altitude / 1000.0 >= KARMAN_KM,
+            "model": self.model,
+            "payload": self.payload,
+            "debris": self.debris[-8:],
             "history": self.history,
             "events": self.events[-12:],
         }

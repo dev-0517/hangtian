@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import RocketPanel from './components/RocketPanel.vue'
 import SatellitePanel from './components/SatellitePanel.vue'
 import MissionPanel from './components/MissionPanel.vue'
@@ -31,6 +31,14 @@ function logout() {
 const clock = ref('')
 const state = reactive({ rocket: null, satellite: null, mission: null, galaxy: null })
 const facts = reactive({ rockets: [], launches: [], satellites: [] })
+const systemStatus = computed(() => {
+  if (!connected.value) return { label: 'CRITICAL', cls: 'critical' }
+  const phase = state.rocket?.phase
+  const q = state.rocket?.maxQ || 0
+  if (q > 45000) return { label: 'CRITICAL', cls: 'critical' }
+  if (q > 28000 || ['COAST', 'DESCENT', 'LANDED'].includes(phase)) return { label: 'WARNING', cls: 'warn' }
+  return { label: 'NOMINAL', cls: 'ok' }
+})
 
 let ws = null
 let retry = null
@@ -77,6 +85,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="top-status">
+        <span class="system-status" :class="systemStatus.cls"><i></i>{{ systemStatus.label }}</span>
         <span><i class="dot" :class="{ on: connected }"></i>{{ connected ? '数据链已连接' : '正在重连...' }}</span>
         <span class="clock">UTC+8 {{ clock }}</span>
         <span class="user-chip">{{ user.role }} · {{ user.username }}</span>
@@ -93,7 +102,7 @@ onUnmounted(() => {
     <RocketPanel v-if="active === 'rocket'" :rocket="state.rocket" :rockets="facts.rockets" />
     <SatellitePanel v-else-if="active === 'satellite'" :satellite="state.satellite" :satellites="facts.satellites" />
     <MissionPanel v-else-if="active === 'mission'" :mission="state.mission" />
-    <GalaxyPanel v-else-if="active === 'galaxy'" :galaxy="state.galaxy" />
+    <GalaxyPanel v-else-if="active === 'galaxy'" :galaxy="state.galaxy" :rocket="state.rocket" />
     <LaunchArchive v-else :launches="facts.launches" :rockets="facts.rockets" />
 
     <div v-if="!connected" style="text-align:center;color:var(--muted);padding:30px;font-family:var(--mono)">

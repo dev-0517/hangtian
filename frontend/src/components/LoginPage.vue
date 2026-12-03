@@ -62,6 +62,9 @@ function nextVideo() {
 
 function switchMode(next) {
   mode.value = next
+  code.value = ''
+  countdown.value = 0
+  clearInterval(timer)
   error.value = ''
 }
 
@@ -94,11 +97,7 @@ async function submit() {
       identity: username.value, password: password.value, kind: regKind.value, code: code.value,
     })
     if (!data) return
-    mode.value = 'login'
-    loginMethod.value = 'password'
-    error.value = ''
-    password.value = ''
-    code.value = ''
+    emit('success', { username: data.username, role: data.role, remember: true })
     return
   }
   const body = loginMethod.value === 'code'
@@ -123,20 +122,24 @@ async function submit() {
     </div>
 
     <form class="login-card" @submit.prevent="submit">
-      <div class="login-title">{{ mode === 'login' ? '任务控制台登录' : '注册新账号' }}</div>
-      <div class="login-sub">AEROSPACE SIMULATION · MISSION CONTROL</div>
-
-      <div class="login-mode">
-        <button type="button" :class="{ on: mode === 'login' }" @click="switchMode('login')">登录</button>
-        <button type="button" :class="{ on: mode === 'register' }" @click="switchMode('register')">注册</button>
+      <div class="login-head">
+        <div>
+          <div class="login-title">{{ mode === 'login' ? '任务控制台登录（测试）' : '注册新账号' }}</div>
+          <div class="login-sub">AEROSPACE SIMULATION · MISSION CONTROL</div>
+        </div>
+        <button class="login-switch" type="button" @click="switchMode(mode === 'login' ? 'register' : 'login')">
+          {{ mode === 'login' ? '注册账号' : '返回登录' }}
+        </button>
       </div>
 
-      <div v-if="mode === 'register'" class="login-mode">
-        <button v-for="k in KINDS" :key="k.id" type="button" :class="{ on: regKind === k.id }" @click="regKind = k.id; code = ''; countdown = 0; clearInterval(timer); error = ''">{{ k.label }}</button>
-      </div>
-      <div v-else class="login-mode">
-        <button type="button" :class="{ on: loginMethod === 'password' }" @click="loginMethod = 'password'; code = ''; error = ''">密码登录</button>
-        <button type="button" :class="{ on: loginMethod === 'code' }" @click="loginMethod = 'code'; error = ''">验证码登录</button>
+      <div class="login-segment">
+        <template v-if="mode === 'register'">
+          <button v-for="k in KINDS" :key="k.id" type="button" :class="{ on: regKind === k.id }" @click="regKind = k.id; code = ''; countdown = 0; clearInterval(timer); error = ''">{{ k.label }}</button>
+        </template>
+        <template v-else>
+          <button type="button" :class="{ on: loginMethod === 'password' }" @click="loginMethod = 'password'; code = ''; error = ''">密码登录</button>
+          <button type="button" :class="{ on: loginMethod === 'code' }" @click="loginMethod = 'code'; error = ''">验证码登录</button>
+        </template>
       </div>
 
       <label class="login-field">
