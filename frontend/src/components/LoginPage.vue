@@ -124,7 +124,7 @@ async function submit() {
     <form class="login-card" @submit.prevent="submit">
       <div class="login-head">
         <div>
-          <div class="login-title">{{ mode === 'login' ? '任务控制台登录（测试）' : '注册新账号' }}</div>
+          <div class="login-title">{{ mode === 'login' ? '任务控制台登录（测试111）' : '注册新账号' }}</div>
           <div class="login-sub">AEROSPACE SIMULATION · MISSION CONTROL</div>
         </div>
         <button class="login-switch" type="button" @click="switchMode(mode === 'login' ? 'register' : 'login')">
